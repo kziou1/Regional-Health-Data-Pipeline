@@ -1,0 +1,263 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx,booktabs,amsmath,xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{tikz}
+\usepackage{listings}
+\usetikzlibrary{shapes.geometric, arrows, positioning}
+
+% Setup for Python code snippets
+\lstset{
+    language=Python,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue},
+    stringstyle=\color{red!70!black},
+    commentstyle=\color{green!60!black}\itshape,
+    showstringspaces=false,
+    frame=single,
+    rulecolor=\color{gray!50},
+    backgroundcolor=\color{gray!5},
+    breaklines=true,
+    numbers=left,
+    numberstyle=\tiny\color{gray}
+}
+
+\title{Data Extraction for Machine Learning:\\ Methods, Sources and Pitfalls\\[4pt]
+       \large DataHunt (Track: \textit{HealthAI})}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+    \begin{tabular}{c c c}
+        \textbf{Kostandin Ziu} & \hspace{2cm} & \textbf{Dimosthenis Zempilas} \\
+    \end{tabular}
+\end{center}
+
+\vspace{1em}
+
+\section{Introduction}
+Data acquisition is universally recognized as the first and most foundational stage of every machine learning project \citep{roh2021survey}. Despite its importance, educational environments often bypass this step by providing students with pre-cleaned, perfectly aligned CSV files. In reality, errors, biases, and omissions introduced during data collection propagate downstream into the model, creating what researchers call ``data cascades'' \citep{sambasivan2021cascades}. 
+
+For this project, we selected the \textit{HealthAI} track. Our primary objective was to build a machine learning-ready dataset capable of predicting NUTS-2 regional mortality rates in Europe. To achieve this, we hypothesized that regional mortality could be modeled using a combination of local healthcare capacity (measured by hospital beds per 100,000 inhabitants), macro-level national health baselines (measured by life expectancy), and the prevailing focus of medical research literature. 
+
+This required us to navigate the complexities of real-world data extraction. We had to programmatically query statistical databases, parse deeply nested JSON and XML responses, implement defensive caching mechanisms to avoid straining public servers, and reconcile conflicting geographic encoding standards across different organizations.
+
+\section{Background and Related Work}
+Extracting data from the internet requires choosing the right tool for the specific source. When selecting a method, engineers must balance the stability of the pipeline, the development effort required, the legal risks involved, and the final data quality \citep{sculley2015hidden}. We survey the primary extraction methods below.
+
+\subsection{Survey of Data Extraction Methods}
+\textbf{File Downloads:} The simplest method involves downloading static files (like CSVs or Parquet files) directly from a URL. While extremely stable and easy to implement, it relies on the publisher manually updating the file, which means the data can quickly become stale.
+
+\textbf{REST and SDMX APIs:} Application Programming Interfaces (APIs) allow scripts to query databases directly using HTTP requests. Statistical organizations like Eurostat use standardized protocols like SDMX (Statistical Data and Metadata eXchange) \citep{eurostat_api} or JSON-stat. APIs are highly stable because they are intended for machine consumption, though they require the user to understand the specific query language and handle pagination or rate limits.
+
+\textbf{Web Scraping:} When APIs are unavailable, developers use tools like BeautifulSoup or Selenium to extract data directly from the HTML structure of a web page. Scraping is highly brittle; a minor cosmetic update to the website can break the extraction script entirely. Furthermore, scraping carries higher legal and ethical risks regarding terms of service and server load.
+
+\textbf{Document Parsing:} A vast amount of public data is locked inside PDFs or Word documents. Tools like \texttt{camelot} can extract tables from PDFs, but the process is error-prone and often requires extensive manual cleanup.
+
+\textbf{Unstructured Media Collection:} Gathering raw text, images, or audio requires specialized pipelines. While the sheer volume of data is massive, extracting meaningful features (like running TF-IDF on text or using convolutional neural networks on images) demands significant computational resources.
+
+Table~\ref{tab:methods} summarizes the trade-offs of these approaches. For our project, we prioritized stability and legality by exclusively using REST and SDMX APIs for all data ingestion.
+
+\begin{table}[h]\centering\small
+\caption{Data extraction methods compared.}\label{tab:methods}
+\begin{tabular}{@{}lllll@{}}\toprule
+Method & Stability & Effort & Legal risk & Typical format\\\midrule
+File download & High & Low & Low & CSV, Parquet\\
+REST / SDMX API & High & Low--Medium & Low & JSON, SDMX, CSV\\
+Web scraping & Low & Medium--High & Medium--High & HTML\\
+Document parsing & Medium & Medium & Depends & PDF, DOCX\\
+Media collection & Medium & High & High (Copyright, GDPR) & TXT, JPG, WAV\\\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Legal and Ethical Framework}
+Before writing any extraction code, it is mandatory to ensure that the data can be legally acquired and reused. The European Union has established strict frameworks, notably the EU Open Data Directive \citep{eu2019opendata} and the AI Act \citep{eu2024aiact}, which dictate how public sector data should be governed and utilized.
+
+We conducted a thorough legal audit of our chosen sources:
+\begin{itemize}
+    \item \textbf{Eurostat:} As the statistical office of the European Union, Eurostat provides data under the Creative Commons Attribution 4.0 International (CC BY 4.0) license. This permits free use, modification, and distribution, provided that Eurostat is acknowledged as the source.
+    \item \textbf{World Health Organization (WHO):} Data accessed via the Global Health Observatory (GHO) OData API \citep{who_api} is also licensed under CC BY 4.0, aligning perfectly with our open-source educational goals.
+    \item \textbf{PubMed / NCBI:} We extracted unstructured medical abstracts using the E-utilities API \citep{ncbi_eutils}. PubMed abstracts may be protected by the copyright of their publishers or authors, so we do not redistribute the raw abstracts.
+    \item \textbf{GDPR Compliance:} The General Data Protection Regulation restricts the processing of personally identifiable information. Our dataset is entirely compliant because it contains zero personal data. All mortality and hospital bed statistics are macro-level aggregates (NUTS-2 or national), and the PubMed abstracts contain general scientific discourse without patient-specific details.
+\end{itemize}
+
+\section{Case Study: Our Pipeline}
+Our architecture is designed around the FAIR principles (Findable, Accessible, Interoperable, and Reusable) \citep{wilkinson2016fair} and the concept of ``Tidy Data'' \citep{wickham2014tidy}, where every column is a variable and every row is an observation.
+
+\subsection{Architecture Design}
+Figure~\ref{fig:architecture} illustrates the flow of data through our system. We enforce a strict separation between raw ingestion, intermediate cleaning, and final feature integration. By wrapping the diagram in a resize box, we ensure it fits perfectly within the document margins.
+
+\begin{figure}[h]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=1.5cm and 2cm,
+    box/.style={rectangle, draw, minimum width=2.5cm, minimum height=1cm, align=center, fill=blue!10},
+    arrow/.style={thick,->,>=stealth}
+]
+% Nodes
+\node (eurostat) [box] {Eurostat API\\(SDMX / JSON-stat)};
+\node (who) [box, below=of eurostat] {WHO API\\(OData)};
+\node (pubmed) [box, below=of who] {PubMed API\\(E-utilities)};
+
+\node (fetch) [box, right=of who, fill=green!10] {fetch.py\\(Caching \& Provenance)};
+
+\node (raw) [box, right=of fetch, fill=gray!20] {Raw Data\\\texttt{/data/raw}};
+
+\node (clean) [box, right=of raw, fill=orange!10] {clean.py\\(Merge \& Feature Eng.)};
+
+\node (processed) [box, right=of clean, fill=gray!20] {Processed Data\\\texttt{/data/processed}};
+
+% Arrows
+\draw [arrow] (eurostat) -| (fetch);
+\draw [arrow] (who) -- (fetch);
+\draw [arrow] (pubmed) -| (fetch);
+\draw [arrow] (fetch) -- (raw);
+\draw [arrow] (raw) -- (clean);
+\draw [arrow] (clean) -- (processed);
+\end{tikzpicture}%
+}
+\caption{DataHunt Pipeline Architecture Diagram.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Provenance and Caching Strategy}
+To ensure reproducibility \citep{koch2021reduced} and respect server rate limits, we implemented a centralized \texttt{fetch()} function. Below is the core logic used to generate a unique cache key based on the URL and parameters:
+
+\begin{lstlisting}
+def fetch(url: str, params: Optional[Dict[str, Any]] = None, ...) -> Path:
+    # Deterministic SHA-256 cache key based on URL and sorted parameters
+    serialized_params = json.dumps(params or {}, sort_keys=True)
+    cache_key = hashlib.sha256((url + serialized_params).encode("utf-8")).hexdigest()[:16]
+
+    payload_path = raw_dir / f"{cache_key}.bin"
+    sidecar_path = raw_dir / f"{cache_key}.json"
+
+    # Cache hit check
+    if payload_path.exists() and sidecar_path.exists():
+        return payload_path
+\end{lstlisting}
+
+If the data is not locally cached, the script initiates a request. Because public APIs frequently reject requests under heavy load, we implemented a retry loop with exponential backoff. If the server returns a \texttt{429 Too Many Requests} error, the script dynamically waits before retrying:
+
+\begin{lstlisting}
+    for attempt in range(1, max_retries + 1):
+        response = requests.get(url, params=params, headers=request_headers)
+        if response.status_code == 429 or response.status_code >= 500:
+            retry_after = response.headers.get("Retry-After")
+            wait_time = float(retry_after) if retry_after else (sleep * (2**attempt))
+            time.sleep(wait_time)
+            continue
+\end{lstlisting}
+
+Once successfully downloaded, the raw binary payload is saved unchanged to the \texttt{data/raw/} directory. Crucially, we also generate a JSON metadata ``sidecar'' file for every request. This sidecar records the exact time of retrieval, the HTTP status code, the license, and the SHA-256 hash of the content. 
+
+\subsection{Decoding the Eurostat JSON-stat Data Cube}
+Eurostat's JSON-stat API returns data in a highly compressed format. Instead of a standard table, values are stored in a single flat array. The position of each value corresponds to its coordinates in a multi-dimensional cube (e.g., Geo $\times$ Year $\times$ Age). 
+
+To convert this flat array into a machine-learning-ready pandas DataFrame, we implemented a custom decoder that reverses the row-major order strides. By using integer division and modulo operations, we unpack the flat index into specific column coordinates:
+
+\begin{lstlisting}
+def jsonstat_to_df(js: dict) -> pd.DataFrame:
+    ids, sizes = js["id"], js["size"]
+    codes = []
+    # Extract dimension labels
+    for d in ids:
+        idx = js["dimension"][d]["category"]["index"]
+        codes.append(idx if isinstance(idx, list) else sorted(idx, key=idx.get))
+    
+    values = js["value"]
+    items = values.items() if isinstance(values, dict) else enumerate(values)
+    rows = []
+    
+    # Unpack flat index 'k' into multi-dimensional coordinates
+    for k, v in items:
+        k, coord = int(k), []
+        for n in reversed(sizes):          
+            coord.append(k % n)
+            k //= n
+        coord.reverse()
+        rows.append([codes[j][i] for j, i in enumerate(coord)] + [v])
+        
+    return pd.DataFrame(rows, columns=ids + ["value"])
+\end{lstlisting}
+This mathematical transformation allowed us to securely process Eurostat data without relying on outdated or poorly maintained third-party wrapper packages.
+
+\subsection{Cleaning, Integration, and Join Losses}
+Integrating data from different organizations presents significant alignment challenges. Our primary independent variable (Hospital Beds) and dependent variable (Causes of Death) both originated from Eurostat. By standardizing the column names to \texttt{geo}, \texttt{time}, and \texttt{value}, we performed an inner join on region and year. This removed 54.5\% of the mortality rows (from 1795 to 817), since not every mortality row has a matching hospital bed value. We then kept only NUTS-2 regions, which left 693 rows.
+
+However, joining the WHO Life Expectancy data was much harder. Eurostat uses custom two-letter regional codes (e.g., ``EL'' for Greece), whereas the WHO uses international ISO-3 national codes (e.g., ``GRC''). Furthermore, the WHO data suffered from a Cartesian explosion because it returned separate rows for Male, Female, and Both sexes.
+
+To resolve this, we mapped the ISO-3 codes to the 2-letter Eurostat prefixes and kept only the rows for both sexes, to get a single national value per country-year:
+
+\begin{lstlisting}
+    # Map WHO ISO-3 to Eurostat 2-letter codes
+    who_to_euro = {"AUT": "AT", "GRC": "EL", "DEU": "DE", "FRA": "FR", "ITA": "IT", "ESP": "ES"}
+    df_who["country_prefix"] = df_who["geo"].map(who_to_euro)
+    df_who = df_who.dropna(subset=["country_prefix"])
+    
+    # One row per country and year (both sexes only)
+    df_who = df_who.drop_duplicates(subset=["country_prefix", "year"])
+\end{lstlisting}
+
+The final join with the WHO data reduced the dataset from 693 to 254 rows, a loss of 63.3\%, mainly because we only map six countries. No German NUTS-2 region survived the merge, so the final dataset covers Austria, Greece, France, Italy and Spain. It covers the years 2018 to 2020.
+
+\section{From Data to a Baseline Model}
+To fulfill the requirement of utilizing unstructured data, we turned to the medical literature.
+
+\subsection{Unstructured Feature Extraction}
+We queried the PubMed API for up to 500 results matching the terms ``healthcare infrastructure mortality europe''. Because machine learning models cannot interpret raw strings, we had to engineer numerical features from this text. We utilized a \texttt{TfidfVectorizer} (Term Frequency-Inverse Document Frequency), stripping out common English stop words, and extracted the top 10 most mathematically significant vocabulary terms across the corpus. In the current run, 307 results had an abstract.
+
+\begin{lstlisting}
+    # Apply TF-IDF to convert text into numerical features
+    vectorizer = TfidfVectorizer(max_features=10, stop_words="english")
+    tfidf_matrix = vectorizer.fit_transform(df_text["abstract"])
+    
+    # Create a DataFrame of the features
+    feature_names = vectorizer.get_feature_names_out()
+    df_tfidf = pd.DataFrame(tfidf_matrix.toarray(), columns=[f"tfidf_{w}" for w in feature_names])
+\end{lstlisting}
+
+These 10 TF-IDF scores were saved as a separate table, with one row per abstract. They are not yet joined to the structured dataset.
+
+\subsection{Baseline Evaluation}
+Using the structured dataset (hospital beds and life expectancy), we trained a baseline Ridge Regression model to predict the regional mortality rate.
+
+To prevent data leakage and evaluate how the model performs on unseen data, we used a chronological split: the model was trained on 2018 and 2019 (178 rows) and tested on 2020 (76 rows). The baseline model achieved a Root Mean Squared Error (RMSE) of 124.06 deaths per 100,000 inhabitants, compared with 144.47 for always predicting the average of the training data. Using a bootstrapping technique with 1,000 iterations, we obtained a 95\% confidence interval of [68.89, 187.48], which shows that the estimate is quite uncertain. The test year 2020 was affected by the COVID-19 pandemic, so these results may not generalize to other years.
+
+\section{Data Quality and Threats to Validity}
+While our pipeline successfully executes end-to-end, a critical analysis reveals several threats to validity that must be addressed before this data could be used in a high-stakes environment \citep{gebru2021datasheets, paullada2021data}.
+
+\begin{enumerate}
+    \item \textbf{API Request Size Limits:} During the extraction of the unstructured PubMed abstracts, we attempted to pass a comma-separated list of 500 document IDs to the NCBI \texttt{efetch} endpoint in a single HTTP GET request. The server immediately rejected this with a \texttt{414 URI Too Long} error. We were forced to re-engineer our script to chunk the requests into batches of 100. This is a common reproducibility risk when relying on third-party APIs.
+    \item \textbf{Geographic Aggregation Bias:} In our final merge, we broadcast national WHO life expectancy statistics across all NUTS-2 regions within that country. This introduces sampling bias, as it assumes uniform health outcomes across an entire nation, ignoring well-documented regional inequalities (e.g., northern versus southern Italy).
+    \item \textbf{Ignoring Statistical Flags:} Eurostat appends quality flags to its data, such as `b` for a break in the time series, or `p` for provisional data. Our current pipeline keeps only the values and ignores the flag column. By ignoring these flags, our regression model assumes the time series is continuous and certain, which could severely skew predictions.
+    \item \textbf{Upstream API Volatility:} As noted in the course materials, public APIs change without warning. We experienced this firsthand during development: the WHO silently archived our initial Health Expenditure indicator (\texttt{GHED\_CHE\_gdp\_sha2011}), resulting in a \texttt{404 Not Found} error. We had to rewrite our pipeline to use Life Expectancy (\texttt{WHOSIS\_000001}), proving the absolute necessity of our local caching engine.
+\end{enumerate}
+
+\newpage
+\section{Conclusions}
+The DataHunt project provided a stark realization: in machine learning, model training is the easy part. The vast majority of engineering effort is consumed by data discovery, provenance tracking, rate-limit handling, and complex table joins. By building an automated, caching-enabled pipeline, we ensured our dataset is robust and reproducible. Moving forward, the most pressing improvement would be to algorithmically handle statistical quality flags rather than silently discarding them.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+\section{Datasheet}
+A complete datasheet for this dataset, following the rigorous documentation framework proposed by Gebru et al. (2021), is included in the project repository under the filename \texttt{DATASHEET.md}.
+
+\section{AI-use Statement}
+Generative AI tools (Large Language Models) were utilized during the development of this project. Specifically, they were used to:
+\begin{itemize}
+    \item Assist in debugging Python \texttt{ImportErrors} caused by renamed functions across modules.
+    \item Diagnose and provide chunking strategies for the HTTP \texttt{414 URI Too Long} error encountered during PubMed XML extraction.
+    \item Review the finished code and report, find errors in the data filtering and in the text, and help correct them.
+    \item Assist with the LaTeX formatting of this report, particularly the TikZ architecture diagram and the \texttt{lstlisting} code block configurations.
+\end{itemize}
+Every reference cited in this report was manually verified via its DOI or URL. The data pipeline was executed locally to ensure all claims regarding join losses and model performance are accurate.
+
+\end{document}
